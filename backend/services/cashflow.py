@@ -234,7 +234,10 @@ async def build_plan(
     # Смотрим ли мы ТЕКУЩИЙ месяц? Только в нём подтягиваем просрочку из прошлого
     # (BILLS_LOOKBACK месяцев назад); на других месяцах — лишь свои инстансы.
     is_current_view = (year == today.year and mon == today.month)
-    BILLS_LOOKBACK = 1  # неоплаченные платежи прошлого месяца всплывают как просрочка
+    # Неоплаченные платежи прошлых месяцев всплывают как просрочка. Глубина ограничена: у платежа
+    # нет достоверной даты создания, а «без отметки» значит «не оплачен», поэтому без предела
+    # любой давний платёж считался бы просроченным за всю историю.
+    BILLS_LOOKBACK = 3
 
     periods_needed = [period]
     if is_current_view:
@@ -279,23 +282,39 @@ async def build_plan(
         #     (не выкидываем: иначе «Останется» растёт, а оплаченное исчезает из плитки).
         is_paid = (b.id, period) in marks
         nday = _clamp_day(int(b.due_day), year, mon)
-        _add_item(
-            seg1 if nday <= BOUNDARY else seg2,
-            CashflowItem(
-                kind="bill",
-                id=b.id,
-                title=b.title,
-                emoji=cat.emoji if cat else None,
-                day=nday,
-                amount=Decimal(str(b.amount)),
-                category_name=cat.name if cat else None,
-                override=b.segment_override if b.segment_override in (1, 2) else None,
-                # оплаченный платёж не считается просроченным
-                overdue=(not is_paid) and date(year, mon, nday) < today,
-                paid=is_paid,
-                paid_amount=Decimal(str(b.amount)) if is_paid else Decimal("0"),
-            ),
-        )
+        if is_current_view and not is_paid and date(year, mon, nday) < today:
+            # срок в ЭТОМ месяце уже прошёл → красный блок «Просрочено» (не в половину)
+            overdue_items.append(
+                CashflowItem(
+                    kind="bill",
+                    id=b.id,
+                    title=b.title,
+                    emoji=cat.emoji if cat else None,
+                    day=nday,
+                    amount=Decimal(str(b.amount)),
+                    category_name=cat.name if cat else None,
+                    overdue=True,
+                    origin_label=_origin_label(year, mon, nday),
+                    origin_period=period,
+                )
+            )
+        else:
+            _add_item(
+                seg1 if nday <= BOUNDARY else seg2,
+                CashflowItem(
+                    kind="bill",
+                    id=b.id,
+                    title=b.title,
+                    emoji=cat.emoji if cat else None,
+                    day=nday,
+                    amount=Decimal(str(b.amount)),
+                    category_name=cat.name if cat else None,
+                    override=b.segment_override if b.segment_override in (1, 2) else None,
+                    overdue=False,
+                    paid=is_paid,
+                    paid_amount=Decimal(str(b.amount)) if is_paid else Decimal("0"),
+                ),
+            )
         # (b) просрочка прошлых месяцев
         for i in range(1, max_back + 1):
             iy, im = _sub_month(year, mon, i)
@@ -337,8 +356,25 @@ async def build_plan(
         returned = min(Decimal(str(d.paid)), body)  # сколько уже возвращено (не больше тела)
         remaining = body - returned
         due = d.due_date
-        if (due.year, due.month) == (year, mon):
-            is_returned = remaining <= 0
+        is_returned = remaining <= 0
+        in_view_month = (due.year, due.month) == (year, mon)
+        if is_current_view and not is_returned and due < today:
+            # срок прошёл (в этом или прошлых месяцах) → красный блок «Просрочено»
+            overdue_items.append(
+                CashflowItem(
+                    kind="debt",
+                    id=d.id,
+                    title=d.counterparty,
+                    emoji="🤝",
+                    day=due.day,
+                    amount=remaining,
+                    counterparty=d.counterparty,
+                    overdue=True,
+                    origin_label=_origin_label(due.year, due.month, due.day),
+                    origin_period=f"{due.year:04d}-{due.month:02d}",
+                )
+            )
+        elif in_view_month:
             _add_item(
                 seg1 if due.day <= BOUNDARY else seg2,
                 CashflowItem(
@@ -354,21 +390,6 @@ async def build_plan(
                     paid=is_returned,
                     paid_amount=returned,
                 ),
-            )
-        elif is_current_view and due < today and remaining > 0:
-            overdue_items.append(
-                CashflowItem(
-                    kind="debt",
-                    id=d.id,
-                    title=d.counterparty,
-                    emoji="🤝",
-                    day=due.day,
-                    amount=remaining,
-                    counterparty=d.counterparty,
-                    overdue=True,
-                    origin_label=_origin_label(due.year, due.month, due.day),
-                    origin_period=f"{due.year:04d}-{due.month:02d}",
-                )
             )
 
     # ── 3. Сортировка: в половинах — просрочка сверху, дальше по дню; в блоке — по дате ──
