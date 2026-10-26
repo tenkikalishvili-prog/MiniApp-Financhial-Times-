@@ -1544,7 +1544,9 @@ async def cashflow_plan(
                 coverage=float(s.coverage),
                 incomes=[
                     CashflowIncomeOut(
-                        name=i.name, group=i.group, emoji=i.emoji, day=i.day, amount=float(i.amount)
+                        name=i.name, group=i.group, emoji=i.emoji, day=i.day, amount=float(i.amount),
+                        actual=i.actual,
+                        planned_amount=float(i.planned_amount) if i.planned_amount is not None else None,
                     )
                     for i in s.incomes
                 ],

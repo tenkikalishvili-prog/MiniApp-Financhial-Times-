@@ -454,6 +454,8 @@ class CashflowIncomeOut(CamelModel):
     emoji: Optional[str] = None
     day: int
     amount: float
+    actual: bool = False             # деньги уже пришли — amount фактический, иначе плановый
+    planned_amount: Optional[float] = Field(default=None, serialization_alias="plannedAmount")
 
 
 class CashflowSegmentOut(CamelModel):

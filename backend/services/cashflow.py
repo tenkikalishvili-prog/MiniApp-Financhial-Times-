@@ -33,7 +33,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Bill, BillMark, Category, Debt, User
+from backend.models import Bill, BillMark, Category, Debt, Transaction, User
 
 BOUNDARY = 15  # фиксированная граница половин месяца
 
@@ -134,6 +134,8 @@ class CashflowIncome:
     emoji: Optional[str]
     day: int
     amount: Decimal
+    actual: bool = False               # True — деньги уже пришли (сумма фактическая), иначе плановая
+    planned_amount: Optional[Decimal] = None  # плановая сумма выплаты (для сравнения с фактом)
 
 
 @dataclass
@@ -211,12 +213,52 @@ async def build_plan(
             Category.is_archived == False,  # noqa: E712
         )
     )
-    for c in inc_rows.scalars().all():
-        for day, amount in _income_slots(c, year, mon):
-            seg = seg1 if day <= BOUNDARY else seg2
-            seg.incomes.append(
-                CashflowIncome(name=c.name, group=c.group, emoji=c.emoji, day=day, amount=amount)
+    inc_cats = inc_rows.scalars().all()
+    # Фактические поступления месяца по доходным категориям: пока выплата не пришла — в плитке
+    # плановая сумма из бюджета, как только пришла — фактическая.
+    month_start = date(year, mon, 1)
+    month_end = date(year, mon, monthrange(year, mon)[1])
+    actual_rows = (
+        await session.execute(
+            select(Transaction)
+            .where(
+                Transaction.user_id == user.id,
+                Transaction.article == "income",
+                Transaction.category_id.in_([c.id for c in inc_cats] or [0]),
+                Transaction.date >= month_start,
+                Transaction.date <= month_end,
             )
+            .order_by(Transaction.date, Transaction.id)
+        )
+    ).scalars().all()
+    actual_by_cat: dict[int, list[Transaction]] = {}
+    for t in actual_rows:
+        actual_by_cat.setdefault(t.category_id, []).append(t)
+
+    for c in inc_cats:
+        slots = sorted(_income_slots(c, year, mon))
+        txs = actual_by_cat.get(c.id, [])
+        # k-я фактическая выплата закрывает k-ю плановую (по порядку дат); лишние поступления
+        # сверх плана тоже учитываются (в половине своей даты), невыплаченные слоты остаются планом.
+        for k in range(max(len(slots), len(txs))):
+            if k < len(txs):
+                t = txs[k]
+                planned = slots[k][1] if k < len(slots) else None
+                tday = t.date.day
+                (seg1 if tday <= BOUNDARY else seg2).incomes.append(
+                    CashflowIncome(
+                        name=c.name, group=c.group, emoji=c.emoji, day=tday,
+                        amount=Decimal(str(t.amount)), actual=True, planned_amount=planned,
+                    )
+                )
+            else:
+                day, amount = slots[k]
+                (seg1 if day <= BOUNDARY else seg2).incomes.append(
+                    CashflowIncome(
+                        name=c.name, group=c.group, emoji=c.emoji, day=day,
+                        amount=amount, planned_amount=amount,
+                    )
+                )
 
     # ── 2. Кандидаты-обязательства (bills за окно [M−1; M], debts — все открытые) ──
     cats = {
