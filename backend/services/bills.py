@@ -14,7 +14,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Bill, BillMark, Transaction
+from backend.models import Bill, BillMark, Category, Transaction
 from backend.services.transactions import create_transaction
 
 
@@ -22,7 +22,12 @@ async def list_bills(
     session: AsyncSession, user_id: int, active_only: bool = True
 ) -> list[Bill]:
     """Платежи пользователя, отсортированные по числу-сроку (затем по id)."""
-    stmt = select(Bill).where(Bill.user_id == user_id)
+    # Платежи удалённых/архивных подкатегорий не показываем (в т.ч. «осиротевшие» старые).
+    stmt = (
+        select(Bill)
+        .join(Category, Category.id == Bill.category_id)
+        .where(Bill.user_id == user_id, Category.is_archived.is_(False))
+    )
     if active_only:
         stmt = stmt.where(Bill.is_active.is_(True))
     result = await session.execute(stmt)

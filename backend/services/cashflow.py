@@ -320,6 +320,8 @@ async def build_plan(
     max_back = BILLS_LOOKBACK if is_current_view else 0
     for b in bills:
         cat = cats.get(b.category_id)
+        if cat is None or cat.is_archived:
+            continue  # подкатегорию удалили/архивировали — платёж не показываем
         # (a) инстанс просматриваемого месяца — кладём ВСЕГДА, оплаченный помечаем `paid`
         #     (не выкидываем: иначе «Останется» растёт, а оплаченное исчезает из плитки).
         is_paid = (b.id, period) in marks

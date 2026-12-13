@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Budget, Category, Transaction
+from backend.models import Bill, BillMark, Budget, Category, Transaction
 
 
 async def get_groups(session: AsyncSession, user_id: int, article: str) -> list[str]:
@@ -211,8 +211,17 @@ async def delete_subcategory(session: AsyncSession, category: Category) -> str:
     История операций ссылается на ``category_id`` (FK), поэтому физически удалять
     подкатегорию с операциями нельзя — прячем её (``is_archived``), а данные храним.
     Пустую подкатегорию удаляем совсем (вместе с её шаблонным лимитом).
+    Платежи («Платежи» → Bill), привязанные к подкатегории, удаляются вместе с ней
+    (и их отметки): без подкатегории платёж — «сирота» и не должен висеть в календаре.
     Возвращает ``'deleted'`` или ``'archived'``.
     """
+    bill_ids = list(
+        await session.scalars(select(Bill.id).where(Bill.category_id == category.id))
+    )
+    if bill_ids:
+        await session.execute(delete(BillMark).where(BillMark.bill_id.in_(bill_ids)))
+        await session.execute(delete(Bill).where(Bill.id.in_(bill_ids)))
+
     if await _has_transactions(session, category.id):
         category.is_archived = True
         await session.commit()
